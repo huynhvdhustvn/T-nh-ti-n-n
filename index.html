@@ -205,6 +205,12 @@ tfoot td{font-weight:700;border-bottom:none}
       <button class="small" data-range="week">Tuần này</button>
       <button class="small" data-range="7">7 ngày qua</button>
     </div>
+    <details style="margin-top:12px"><summary>Mã QR nhận tiền</summary>
+      <p class="hint">Chọn ảnh QR chuyển khoản từ ứng dụng ngân hàng. Ảnh sẽ xuất hiện trong báo cáo Excel và bản in/PDF.</p>
+      <input type="file" id="qrFile" accept="image/png,image/jpeg,image/webp">
+      <img id="qrPreview" width="160" alt="Mã QR nhận tiền" hidden>
+      <button id="clearQr" class="small" hidden>Xóa mã QR</button>
+    </details>
     <div class="hint" id="rPreview" style="margin-top:10px"></div>
     <div class="row" style="margin-top:10px">
       <button id="exportCsv">📊 Xuất Excel</button>
@@ -239,16 +245,21 @@ tfoot td{font-weight:700;border-bottom:none}
 
 <script>
 const KEY = 'so-tien-an-v1';
+function restoreState(d){
+  return {members:d.members||[], meals:d.meals||[], skips:d.skips||[],
+    paidDays:Array.isArray(d.paidDays) ? d.paidDays.filter(day=>(d.meals||[]).some(m=>m.date===day)) : [],
+    qr:typeof d.qr==='string' && /^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(d.qr) ? d.qr : ''};
+}
 let S = load();
 function load(){
   try{
     const r = localStorage.getItem(KEY);
-    if(r){ const d = JSON.parse(r); return {members:d.members||[], meals:d.meals||[], skips:d.skips||[]}; }
+    if(r){ const d = JSON.parse(r); return restoreState(d); }
   }catch(e){}
-  return {members:[], meals:[], skips:[]};
+  return restoreState({});
 }
 function save(){
-  try{ localStorage.setItem(KEY, JSON.stringify(S)); }
+  try{ localStorage.setItem(KEY, JSON.stringify(S)); return true; }
   catch(e){ toast('⚠ Không lưu được vào trình duyệt'); }
 }
 
@@ -452,6 +463,7 @@ function deleteMeal(id){
   if(!confirm('Xóa bữa ăn này?')) return;
   S.meals = S.meals.filter(x=>x.id!==id);
   if(editingId===id) resetForm();
+  S.paidDays = S.paidDays.filter(day=>S.meals.some(m=>m.date===day));
   save(); renderAll(); toast('Đã xóa');
 }
 
@@ -484,13 +496,17 @@ function mealCard(m){
   </div>`;
 }
 
+const paymentStatus = day => S.paidDays.includes(day) ? 'Đã trả tiền' : 'Chưa đánh dấu đã trả';
+function paidButton(day){
+  return `<button class="small" data-paid="${esc(day)}" aria-pressed="${S.paidDays.includes(day)}">${S.paidDays.includes(day)?'✓ Đã trả tiền · Bỏ đánh dấu':'Đánh dấu đã trả tiền'}</button>`;
+}
 function renderDay(){
   $('dayTitle').textContent = 'Bữa ngày ' + shortDate(curDate);
   const meals = S.meals.filter(m=>m.date===curDate).sort((a,b)=>(a.type>b.type?1:-1)||a.created-b.created);
   const skipped = S.skips.includes(curDate);
   if(meals.length){
     const total = meals.reduce((s,m)=>s+m.amount,0);
-    $('dayList').innerHTML = meals.map(mealCard).join('') +
+    $('dayList').innerHTML = paidButton(curDate) + meals.map(mealCard).join('') +
       (meals.length>1 ? `<div class="hint" style="text-align:right">Tổng ngày: <b>${money(total)}</b></div>` : '');
   } else if(skipped){
     $('dayList').innerHTML = `<div class="empty">Ngày này đã đánh dấu <b>không ăn chung</b>.<br>
@@ -561,7 +577,7 @@ function renderSummary(){
   meals.forEach(m=>(byDate[m.date] = byDate[m.date] || []).push(m));
   $('monthList').innerHTML = (hasPayer ? '<div class="hint">Cân đối: <span class="pos">+</span> là được nhận lại, <span class="neg">−</span> là còn phải đưa.</div>' : '') +
     '<div class="daygroup">' + Object.keys(byDate).sort().reverse().map(d=>
-      `<div class="d">${fmtDate(d)}</div>` + byDate[d].map(m=>
+      `<div class="d">${fmtDate(d)} · ${paidButton(d)}</div>` + byDate[d].map(m=>
         `<div class="mline" data-edit="${m.id}"><span>${m.type==='bosung'?'➕ ':''}${typeName(m.type)} · ${m.people.length} người${m.note?' · '+esc(m.note):''}</span><b>${money(m.amount)}</b></div>`
       ).join('')
     ).join('') + '</div>';
@@ -584,6 +600,8 @@ function summaryText(title, {meals, list, hasPayer, total}){
     }
     txt += '\n';
   });
+  const paid = [...new Set(meals.map(m=>m.date))].filter(day=>S.paidDays.includes(day));
+  if(paid.length) txt += 'Ngày đã trả tiền: '+paid.map(dmy).join(', ')+'\n';
   return txt;
 }
 function copyText(txt){
@@ -640,7 +658,7 @@ function crc32(buf){
 function makeZip(files){
   const enc = new TextEncoder(), parts = [], central = []; let off = 0;
   files.forEach(f=>{
-    const name = enc.encode(f.name), data = enc.encode(f.data), crc = crc32(data);
+    const name = enc.encode(f.name), data = f.data instanceof Uint8Array ? f.data : enc.encode(f.data), crc = crc32(data);
     const h = new DataView(new ArrayBuffer(30));
     h.setUint32(0,0x04034b50,true); h.setUint16(4,20,true); h.setUint16(6,0x0800,true);
     h.setUint16(12,0x21,true); h.setUint32(14,crc,true); h.setUint32(18,data.length,true);
@@ -701,6 +719,24 @@ function makeXlsx(sheets){
       '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'},
     ...sheets.map((s,i)=>({name:`xl/worksheets/sheet${i+1}.xml`, data: sheetXml(s.rows, s.widths)}))
   ];
+  const qrSheet = sheets.findIndex(sheet=>sheet.name==='QR nhận tiền') + 1;
+  if(qrSheet){
+    const rel = NS+'/officeDocument/2006/relationships';
+    const drawing = NS+'/drawingml/2006/spreadsheetDrawing';
+    const relation = (type,target) => `<Relationships xmlns="${NS}/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/${type}" Target="${target}"/></Relationships>`;
+    const sheet = files.find(f=>f.name===`xl/worksheets/sheet${qrSheet}.xml`);
+    sheet.data = sheet.data.replace('</worksheet>', `<drawing xmlns:r="${rel}" r:id="rId1"/></worksheet>`);
+    files[0].data = files[0].data.replace('</Types>', '<Default Extension="png" ContentType="image/png"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>');
+    files.push(
+      {name:`xl/worksheets/_rels/sheet${qrSheet}.xml.rels`, data:relation('drawing','../drawings/drawing1.xml')},
+      {name:'xl/drawings/_rels/drawing1.xml.rels', data:relation('image','../media/qr.png')},
+      {name:'xl/media/qr.png', data:Uint8Array.from(atob(S.qr.split(',')[1]),c=>c.charCodeAt(0))},
+      {name:'xl/drawings/drawing1.xml', data:`<wsDr xmlns="${drawing}" xmlns:a="${NS}/drawingml/2006/main" xmlns:r="${rel}">
+        <oneCellAnchor><from><col>0</col><colOff>0</colOff><row>2</row><rowOff>0</rowOff></from><ext cx="2857500" cy="2857500"/>
+        <pic><nvPicPr><cNvPr id="1" name="QR nhận tiền"/><cNvPicPr/></nvPicPr><blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></blipFill>
+        <spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></spPr></pic><clientData/></oneCellAnchor></wsDr>`}
+    );
+  }
   return makeZip(files);
 }
 function downloadBlob(blob, filename){
@@ -727,18 +763,19 @@ function exportXlsx(){
 
   const ppl = list.map(x=>x.id);
   const det = [[{v:title, s:4}], [],
-    [H('Ngày'), H('Thứ'), H('Loại bữa'), H('Tổng tiền (đ)'), H('Số người'), H('Người trả'), H('Ghi chú'), ...ppl.map(p=>H(nameOf(p)))]];
+    [H('Ngày'), H('Thứ'), H('Loại bữa'), H('Tổng tiền (đ)'), H('Số người'), H('Người trả'), H('Ghi chú'), H('Thanh toán ngày'), ...ppl.map(p=>H(nameOf(p)))]];
   meals.forEach(m=>{
     const sh = shareOf(m);
     det.push([dmy(m.date), DOW[parseYmd(m.date).getDay()], typeName(m.type), m.amount, m.people.length,
-      m.payer?nameOf(m.payer):'', m.note||'', ...ppl.map(p=>sh[p]!=null?Math.round(sh[p]):'')]);
+      m.payer?nameOf(m.payer):'', m.note||'', paymentStatus(m.date), ...ppl.map(p=>sh[p]!=null?Math.round(sh[p]):'')]);
   });
-  det.push([{v:'Tổng cộng', s:1}, '', '', {v:total, s:3}, '', '', '',
+  det.push([{v:'Tổng cộng', s:1}, '', '', {v:total, s:3}, '', '', '', '',
     ...list.map(x=>({v:Math.round(x.owe), s:3}))]);
 
   const blob = makeXlsx([
     {name:'Tổng hợp', rows:sum, widths:[22,10,16,16,16,16]},
-    {name:'Chi tiết', rows:det, widths:[12,10,13,14,10,14,28,...ppl.map(()=>13)]}
+    ...(S.qr?[{name:'QR nhận tiền',rows:[['Quét mã để chuyển khoản']],widths:[36]}]:[]),
+    {name:'Chi tiết', rows:det, widths:[12,10,13,14,10,14,28,24,...ppl.map(()=>13)]}
   ]);
   downloadBlob(blob, `bao-cao-tien-an_${from}_den_${to}.xlsx`);
   toast('Đã xuất file Excel');
@@ -755,18 +792,22 @@ function exportPdf(){
       `<td>${x.paid?money(x.paid):'–'}</td><td>${Math.abs(bal)<0.5?'Đủ':(bal>0?'Được nhận ':'Phải đưa ')+money(Math.abs(bal))}</td>`:''}</tr>`;
   });
   h += `<tr><th class="l">Tổng cộng</th><th>${meals.length}</th><th>${money(total)}</th>${hasPayer?'<th></th><th></th>':''}</tr></table>
-    <h2>Chi tiết từng bữa</h2><table><tr><th class="l">Ngày</th><th class="l">Bữa</th><th>Tiền</th><th class="l">Người ăn</th><th class="l">Ghi chú</th></tr>`;
+    <h2>Chi tiết từng bữa</h2><table><tr><th class="l">Ngày</th><th class="l">Bữa</th><th>Tiền</th><th class="l">Người ăn</th><th class="l">Ghi chú</th><th>Thanh toán ngày</th></tr>`;
   meals.forEach(m=>{
     const sh = shareOf(m);
     h += `<tr><td class="l">${shortDate(m.date)}</td><td class="l">${typeName(m.type)}</td><td>${money(m.amount)}</td>
       <td class="l">${m.people.map(p=>esc(nameOf(p))+(m.shares?' '+money(sh[p]):'')).join(', ')}${m.payer?'<br><span class="sub">'+esc(nameOf(m.payer))+' trả</span>':''}</td>
-      <td class="l">${esc(m.note||'')}</td></tr>`;
+      <td class="l">${esc(m.note||'')}</td><td>${paymentStatus(m.date)}</td></tr>`;
   });
   h += `</table><div class="sub" style="margin-top:10px">Xuất lúc ${new Date().toLocaleString('vi-VN')}</div>`;
+  if(S.qr) h += `<div style="break-inside:avoid"><h2>QR nhận tiền</h2><img src="${S.qr}" width="210" height="210" alt="QR nhận tiền"></div>`;
   $('printArea').innerHTML = h;
   const old = document.title;
   document.title = `bao-cao-tien-an_${from}_den_${to}`;
-  setTimeout(()=>{ window.print(); document.title = old; }, 50);
+  const img = $('printArea').querySelector('img');
+  const printReport = () => { window.print(); document.title = old; };
+  if(img) img.decode().then(printReport, ()=>{ document.title = old; toast('Không đọc được ảnh QR'); });
+  else printReport();
 }
 
 /* ---------- thành viên ---------- */
@@ -796,7 +837,41 @@ function addMember(){
 }
 
 /* ---------- render tổng ---------- */
-function renderAll(){ renderForm(); renderDay(); renderMissing(); renderSummary(); renderMembers(); renderRangePreview(); }
+function renderQr(){
+  const img = $('qrPreview');
+  img.hidden = $('clearQr').hidden = !S.qr;
+  if(S.qr) img.src = S.qr;
+  else img.removeAttribute('src');
+}
+function setQr(value){
+  const previous = S.qr;
+  S.qr = value;
+  if(!save()) S.qr = previous;
+  renderQr();
+}
+$('clearQr').onclick = () => setQr('');
+$('qrFile').onchange = async e => {
+  const file = e.target.files[0];
+  if(!file) return;
+  e.target.value = '';
+  const url = URL.createObjectURL(file);
+  try{
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    const size = Math.min(1000, Math.max(img.width,img.height));
+    canvas.width = canvas.height = size;
+    const scale = size/Math.max(img.width,img.height);
+    const w = img.width*scale, h = img.height*scale;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0,0,size,size);
+    ctx.drawImage(img,(size-w)/2,(size-h)/2,w,h);
+    setQr(canvas.toDataURL('image/png'));
+  }catch{ toast('Không đọc được ảnh QR. Hãy chọn ảnh PNG hoặc JPG.'); }
+  finally{ URL.revokeObjectURL(url); }
+};
+function renderAll(){ renderQr(); renderForm(); renderDay(); renderMissing(); renderSummary(); renderMembers(); renderRangePreview(); }
 
 /* ---------- sự kiện ---------- */
 $('date').addEventListener('change', e => { if(e.target.value) goDate(e.target.value); });
@@ -830,10 +905,16 @@ $('addMember').onclick = addMember;
 $('newMember').addEventListener('keydown', e => { if(e.key==='Enter') addMember(); });
 
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-edit],[data-del],[data-go],[data-rename],[data-hide],[data-show],[data-delm],#skip,#unskip');
+  const t = e.target.closest('[data-paid],[data-edit],[data-del],[data-go],[data-rename],[data-hide],[data-show],[data-delm],#skip,#unskip');
   if(!t) return;
   const d = t.dataset;
-  if(d.edit) startEdit(d.edit);
+  if(d.paid){
+    const previous = S.paidDays;
+    S.paidDays = previous.includes(d.paid) ? previous.filter(day=>day!==d.paid) : [...previous, d.paid];
+    if(!save()) S.paidDays = previous;
+    renderDay(); renderSummary();
+  }
+  else if(d.edit) startEdit(d.edit);
   else if(d.del) deleteMeal(d.del);
   else if(d.go) { goDate(d.go); $('entryCard').scrollIntoView({behavior:'smooth'}); }
   else if(d.rename){
@@ -866,7 +947,7 @@ $('importFile').onchange = e => {
       const d = JSON.parse(r.result);
       if(!Array.isArray(d.members) || !Array.isArray(d.meals)) throw 0;
       if(!confirm('Thay toàn bộ dữ liệu hiện tại bằng file này?')) return;
-      S = {members:d.members, meals:d.meals, skips:d.skips||[]};
+      S = restoreState(d);
       save(); resetForm(); renderAll(); toast('Đã nhập dữ liệu');
     }catch(err){ toast('File không hợp lệ'); }
   };
