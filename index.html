@@ -186,6 +186,13 @@ tfoot td{font-weight:700;border-bottom:none}
       <input type="month" id="month" style="width:auto">
     </h2>
     <div class="tablewrap"><table id="sumTable"></table></div>
+    <div style="margin:12px 0">
+      <figure id="summaryQr" hidden style="margin:0 0 8px">
+        <figcaption>Mã QR nhận tiền</figcaption>
+        <img id="summaryQrImg" width="210" style="max-width:100%;height:auto" alt="Mã QR nhận tiền">
+      </figure>
+      <button id="chooseSummaryQr" class="small">Thêm mã QR nhận tiền</button>
+    </div>
     <div class="row" style="margin-top:12px">
       <button id="copyBtn">📋 Copy tin nhắn tổng kết</button>
     </div>
@@ -719,8 +726,8 @@ function makeXlsx(sheets){
       '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'},
     ...sheets.map((s,i)=>({name:`xl/worksheets/sheet${i+1}.xml`, data: sheetXml(s.rows, s.widths)}))
   ];
-  const qrSheet = sheets.findIndex(sheet=>sheet.name==='QR nhận tiền') + 1;
-  if(qrSheet){
+  const qrSheet = sheets.findIndex(sheet=>sheet.name==='Tổng hợp') + 1;
+  if(S.qr && qrSheet){
     const rel = NS+'/officeDocument/2006/relationships';
     const drawing = NS+'/drawingml/2006/spreadsheetDrawing';
     const relation = (type,target) => `<Relationships xmlns="${NS}/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/${type}" Target="${target}"/></Relationships>`;
@@ -732,7 +739,7 @@ function makeXlsx(sheets){
       {name:'xl/drawings/_rels/drawing1.xml.rels', data:relation('image','../media/qr.png')},
       {name:'xl/media/qr.png', data:Uint8Array.from(atob(S.qr.split(',')[1]),c=>c.charCodeAt(0))},
       {name:'xl/drawings/drawing1.xml', data:`<wsDr xmlns="${drawing}" xmlns:a="${NS}/drawingml/2006/main" xmlns:r="${rel}">
-        <oneCellAnchor><from><col>0</col><colOff>0</colOff><row>2</row><rowOff>0</rowOff></from><ext cx="2857500" cy="2857500"/>
+        <oneCellAnchor><from><col>0</col><colOff>0</colOff><row>${sheets[qrSheet-1].rows.length}</row><rowOff>0</rowOff></from><ext cx="2857500" cy="2857500"/>
         <pic><nvPicPr><cNvPr id="1" name="QR nhận tiền"/><cNvPicPr/></nvPicPr><blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></blipFill>
         <spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></spPr></pic><clientData/></oneCellAnchor></wsDr>`}
     );
@@ -761,6 +768,7 @@ function exportXlsx(){
   });
   sum.push([{v:'Tổng cộng', s:1}, {v:meals.length, s:3}, {v:total, s:3}]);
 
+  if(S.qr) sum.push([], ['Mã QR nhận tiền']);
   const ppl = list.map(x=>x.id);
   const det = [[{v:title, s:4}], [],
     [H('Ngày'), H('Thứ'), H('Loại bữa'), H('Tổng tiền (đ)'), H('Số người'), H('Người trả'), H('Ghi chú'), H('Thanh toán ngày'), ...ppl.map(p=>H(nameOf(p)))]];
@@ -774,7 +782,6 @@ function exportXlsx(){
 
   const blob = makeXlsx([
     {name:'Tổng hợp', rows:sum, widths:[22,10,16,16,16,16]},
-    ...(S.qr?[{name:'QR nhận tiền',rows:[['Quét mã để chuyển khoản']],widths:[36]}]:[]),
     {name:'Chi tiết', rows:det, widths:[12,10,13,14,10,14,28,24,...ppl.map(()=>13)]}
   ]);
   downloadBlob(blob, `bao-cao-tien-an_${from}_den_${to}.xlsx`);
@@ -792,6 +799,7 @@ function exportPdf(){
       `<td>${x.paid?money(x.paid):'–'}</td><td>${Math.abs(bal)<0.5?'Đủ':(bal>0?'Được nhận ':'Phải đưa ')+money(Math.abs(bal))}</td>`:''}</tr>`;
   });
   h += `<tr><th class="l">Tổng cộng</th><th>${meals.length}</th><th>${money(total)}</th>${hasPayer?'<th></th><th></th>':''}</tr></table>
+    ${S.qr ? `<div style="break-inside:avoid"><h2>QR nhận tiền</h2><img src="${S.qr}" width="210" height="210" alt="QR nhận tiền"></div>` : ''}
     <h2>Chi tiết từng bữa</h2><table><tr><th class="l">Ngày</th><th class="l">Bữa</th><th>Tiền</th><th class="l">Người ăn</th><th class="l">Ghi chú</th><th>Thanh toán ngày</th></tr>`;
   meals.forEach(m=>{
     const sh = shareOf(m);
@@ -800,7 +808,6 @@ function exportPdf(){
       <td class="l">${esc(m.note||'')}</td><td>${paymentStatus(m.date)}</td></tr>`;
   });
   h += `</table><div class="sub" style="margin-top:10px">Xuất lúc ${new Date().toLocaleString('vi-VN')}</div>`;
-  if(S.qr) h += `<div style="break-inside:avoid"><h2>QR nhận tiền</h2><img src="${S.qr}" width="210" height="210" alt="QR nhận tiền"></div>`;
   $('printArea').innerHTML = h;
   const old = document.title;
   document.title = `bao-cao-tien-an_${from}_den_${to}`;
@@ -838,6 +845,10 @@ function addMember(){
 
 /* ---------- render tổng ---------- */
 function renderQr(){
+  $('summaryQr').hidden = !S.qr;
+  $('chooseSummaryQr').textContent = S.qr ? 'Đổi mã QR nhận tiền' : 'Thêm mã QR nhận tiền';
+  if(S.qr) $('summaryQrImg').src = S.qr;
+  else $('summaryQrImg').removeAttribute('src');
   const img = $('qrPreview');
   img.hidden = $('clearQr').hidden = !S.qr;
   if(S.qr) img.src = S.qr;
@@ -849,6 +860,7 @@ function setQr(value){
   if(!save()) S.qr = previous;
   renderQr();
 }
+$('chooseSummaryQr').onclick = () => $('qrFile').click();
 $('clearQr').onclick = () => setQr('');
 $('qrFile').onchange = async e => {
   const file = e.target.files[0];
